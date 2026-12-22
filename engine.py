@@ -247,3 +247,82 @@ GUIDE = {
 5. Laporan polisi (SPKT) kalau ada kerugian finansial; simpan nomor laporannya.
 6. Ganti password, aktifkan 2FA, jangan pernah bagikan kode OTP atau foto KTP di chat.""",
 }
+
+
+# --- Skor gabungan (v0.1.1) -------------------------------------------
+# Ringkasan jujur dari pemeriksaan yang SUDAH dijalankan pengguna di
+# aplikasi ini. Bukan skor kredit, bukan SLIK OJK, bukan database
+# pinjol/data bocor. Bobot tetap dan terbuka supaya bisa dijelaskan:
+# email 40%, nomor HP 30%, username 30%. Pemeriksaan yang belum
+# dijalankan TIDAK ditebak nilainya: bobot yang ada dinormalisasi
+# ulang dan kelengkapannya ditampilkan apa adanya.
+COMBINED_WEIGHTS = {"email": 40, "hp": 30, "username": 30}
+COMBINED_LABELS = {"email": "Email", "hp": "Nomor HP", "username": "Username"}
+
+
+@dataclass
+class CombinedFactor:
+    kind: str
+    label: str
+    score: int
+    weight: int          # bobot asli (%)
+    effective_weight: float  # bobot setelah normalisasi (%)
+    contribution: float  # poin yang disumbang ke skor gabungan
+
+
+@dataclass
+class CombinedScore:
+    score: int | None    # None bila belum ada pemeriksaan sama sekali
+    category: str
+    factors: list[CombinedFactor] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    checked: int = 0
+    total: int = 3
+    weakest: str | None = None
+
+
+def _combined_category(score: int) -> str:
+    if score >= 85:
+        return "Baik"
+    if score >= 65:
+        return "Cukup, ada yang perlu diperhatikan"
+    if score >= 40:
+        return "Perlu perhatian"
+    return "Banyak tanda yang perlu ditindaklanjuti"
+
+
+def combined_score(reports: dict) -> CombinedScore:
+    """Hitung skor gabungan 0-100 dari dict {kind: Report}.
+
+    Hanya kind yang ada di COMBINED_WEIGHTS dan bernilai Report yang
+    dihitung. Contoh: email 100, HP 100, username 92 ->
+    100*40% + 100*30% + 92*30% = 97,6 -> dibulatkan 98.
+    Bila baru email yang dicek, skornya = skor email (bobot 40
+    dinormalisasi jadi 100%) dan missing berisi dua sisanya, supaya
+    UI wajib menampilkannya sebagai hasil sementara, bukan final.
+    """
+    present = {k: r for k, r in (reports or {}).items()
+               if k in COMBINED_WEIGHTS and r is not None}
+    missing = [COMBINED_LABELS[k] for k in COMBINED_WEIGHTS if k not in present]
+    if not present:
+        return CombinedScore(score=None, category="Belum ada pemeriksaan",
+                             missing=missing, checked=0)
+    weight_sum = sum(COMBINED_WEIGHTS[k] for k in present)
+    factors = []
+    raw = 0.0
+    for kind in COMBINED_WEIGHTS:  # urutan tetap: email, hp, username
+        if kind not in present:
+            continue
+        report_score = max(0, min(100, int(present[kind].score)))
+        effective = COMBINED_WEIGHTS[kind] * 100.0 / weight_sum
+        contribution = report_score * effective / 100.0
+        raw += contribution
+        factors.append(CombinedFactor(
+            kind=kind, label=COMBINED_LABELS[kind], score=report_score,
+            weight=COMBINED_WEIGHTS[kind], effective_weight=effective,
+            contribution=contribution))
+    score = int(round(raw))
+    weakest = min(factors, key=lambda f: f.score).label
+    return CombinedScore(score=score, category=_combined_category(score),
+                         factors=factors, missing=missing,
+                         checked=len(present), weakest=weakest)
